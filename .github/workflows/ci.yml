@@ -1,0 +1,33 @@
+name: DeskPilot checks
+on: [push, pull_request]
+permissions:
+  contents: read
+env:
+  LLM_PROVIDER: extractive
+  GEMINI_API_KEY: ""
+  OPENAI_API_KEY: ""
+  EMBED_MODEL: local-v1
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm --prefix frontend ci
+      - name: Validate Compose without printing credentials
+        run: docker compose config --quiet
+      - run: make up
+      - run: make lint
+      - name: Run SDK fixtures, security tests and PostgreSQL integration tests
+        run: make test
+      - run: make evaluate
+      - run: make browser
+      - if: always()
+        run: docker compose ps -a
+      - if: always()
+        run: make down

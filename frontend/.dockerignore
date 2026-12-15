@@ -1,0 +1,12 @@
+node_modules
+dist
+.env*
+
+*.env
+*.env.*
+**/.env*
+**/*credentials*.json
+**/*service-account*.json
+*.p12
+*.pfx
+*.secrets

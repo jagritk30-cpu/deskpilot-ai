@@ -1,0 +1,90 @@
+x-service: &python
+  image: deskpilot-python:local
+  build: .
+  init: true
+x-rag: &rag
+  EMBED_MODEL: ${EMBED_MODEL:-local-v1}
+  DIMENSIONS: ${DIMENSIONS:-768}
+  CHUNK_SIZE: ${CHUNK_SIZE:-110}
+  OVERLAP: ${OVERLAP:-18}
+  OLLAMA_URL: ${OLLAMA_URL:-http://host.docker.internal:11434}
+services:
+  ollama:
+    image: ollama/ollama:latest
+    profiles: [ai]
+    volumes: [models:/root/.ollama]
+  db:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_DB: deskpilot
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-local-bootstrap-only}
+    volumes: [dbdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d deskpilot"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+  setup:
+    <<: *python
+    user: root
+    environment:
+      <<: *rag
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-local-bootstrap-only}
+    volumes: [api_keys:/api_keys, tool_keys:/tool_keys, "./data/policies:/app/data/policies:ro"]
+    depends_on:
+      db: {condition: service_healthy}
+    command: python -m scripts.setup
+  mcp:
+    <<: *python
+    environment:
+      SERVICE: tool
+    volumes: [tool_keys:/tool_keys:ro]
+    command: uvicorn mcp_server.server:app --host 0.0.0.0 --port 8001 --no-access-log
+    depends_on:
+      setup: {condition: service_completed_successfully}
+    healthcheck: &probe
+      test: ["CMD", "python","-c","import urllib.request;urllib.request.urlopen('http://127.0.0.1:8001/ready')"]
+      interval: 5s
+      timeout: 4s
+      retries: 20
+  api:
+    <<: *python
+    environment:
+      <<: *rag
+      SERVICE: api
+      LLM_PROVIDER: ${LLM_PROVIDER:-${PROVIDER:-gemini}}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.8-flash}
+      GEMINI_TIMEOUT_SECONDS: ${GEMINI_TIMEOUT_SECONDS:-45}
+      GEMINI_MAX_RETRIES: ${GEMINI_MAX_RETRIES:-2}
+      GEMINI_MAX_OUTPUT_TOKENS: ${GEMINI_MAX_OUTPUT_TOKENS:-2048}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4o-mini}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5:3b}
+      TOP_K: ${TOP_K:-5}
+      THRESHOLD: ${THRESHOLD:-0.12}
+      RERANK: ${RERANK:-true}
+      SECURE_COOKIE: ${SECURE_COOKIE:-false}
+      RATE_LIMIT: ${RATE_LIMIT:-100}
+    volumes: [api_keys:/api_keys:ro]
+    command: uvicorn backend.main:app --host 0.0.0.0 --port 8000 --no-access-log
+    depends_on:
+      mcp: {condition: service_healthy}
+    healthcheck:
+      <<: *probe
+      test: ["CMD", "python","-c","import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/api/ready')"]
+  frontend:
+    build: frontend
+    ports: ["127.0.0.1:${PORT:-8080}:80"]
+    depends_on:
+      api: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD","wget","-q","-O","/dev/null","http://127.0.0.1/"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+volumes:
+  dbdata:
+  api_keys:
+  tool_keys:
+  models:
